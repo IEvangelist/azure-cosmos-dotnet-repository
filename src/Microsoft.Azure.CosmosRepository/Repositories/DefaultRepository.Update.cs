@@ -61,17 +61,66 @@ internal sealed partial class DefaultRepository<TItem>
 
         builder(patchOperationBuilder);
 
+        IReadOnlyList<PatchOperation> patchOperations = patchOperationBuilder.PatchOperations;
+        PatchOperationLimits.ThrowIfExceeded(patchOperations.Count, nameof(builder));
+
         Container container = await containerProvider.GetContainerAsync();
 
         partitionKeyValue ??= id;
+        var ifMatchEtag = string.IsNullOrWhiteSpace(etag) ? null : etag;
 
-        PatchItemRequestOptions patchItemRequestOptions = new();
-        if (etag != default && !string.IsNullOrWhiteSpace(etag))
+        if (patchOperations.Count <= PatchOperationLimits.MaxOperationsPerPatch)
         {
-            patchItemRequestOptions.IfMatchEtag = etag;
+            PatchItemRequestOptions patchItemRequestOptions = new() { IfMatchEtag = ifMatchEtag };
+
+            await container.PatchItemAsync<TItem>(id, new PartitionKey(partitionKeyValue),
+                patchOperations, patchItemRequestOptions, cancellationToken);
+
+            return;
         }
 
-        await container.PatchItemAsync<TItem>(id, new PartitionKey(partitionKeyValue),
-            patchOperationBuilder.PatchOperations, patchItemRequestOptions, cancellationToken);
+        await PatchInBatchAsync(container, id, partitionKeyValue, patchOperations, ifMatchEtag, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    // Cosmos DB caps a single patch at 10 operations, so larger patches are applied atomically
+    // as multiple PatchItem operations on the same item within one transactional batch.
+    private static async Task PatchInBatchAsync(
+        Container container,
+        string id,
+        string partitionKeyValue,
+        IReadOnlyList<PatchOperation> patchOperations,
+        string? ifMatchEtag,
+        CancellationToken cancellationToken)
+    {
+        TransactionalBatch batch = container.CreateTransactionalBatch(new PartitionKey(partitionKeyValue));
+
+        for (var i = 0; i < patchOperations.Count; i += PatchOperationLimits.MaxOperationsPerPatch)
+        {
+            List<PatchOperation> chunk = patchOperations
+                .Skip(i)
+                .Take(PatchOperationLimits.MaxOperationsPerPatch)
+                .ToList();
+
+            // The batch is evaluated against a single snapshot, so only the first operation carries the etag.
+            TransactionalBatchPatchItemRequestOptions? options = i is 0 && ifMatchEtag is not null
+                ? new TransactionalBatchPatchItemRequestOptions { IfMatchEtag = ifMatchEtag }
+                : null;
+
+            batch.PatchItem(id, chunk, options);
+        }
+
+        using TransactionalBatchResponse response = await batch.ExecuteAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new CosmosException(
+                response.ErrorMessage ?? $"Failed to patch item '{id}'.",
+                response.StatusCode,
+                0,
+                response.ActivityId,
+                response.RequestCharge);
+        }
     }
 }

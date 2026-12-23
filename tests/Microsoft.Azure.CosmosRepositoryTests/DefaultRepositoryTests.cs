@@ -485,6 +485,81 @@ public class DefaultRepositoryTests
                 It.Is<PatchItemRequestOptions>(options => options.IfMatchEtag == etag),
                 It.IsAny<CancellationToken>()), Times.Once);
     }
+
+    [Fact]
+    public async Task UpdateAsync_Patch_WhenOverTenOperations_PatchesInOneTransactionalBatch()
+    {
+        // Arrange
+        var id = Guid.NewGuid().ToString();
+        var etag = Guid.NewGuid().ToString();
+        Mock<TransactionalBatch> batch = new();
+        Mock<TransactionalBatchResponse> response = new();
+        List<(IReadOnlyList<PatchOperation> Operations, TransactionalBatchPatchItemRequestOptions? Options)> patches = [];
+
+        _containerProviderForTestItemWithETag.Setup(cp => cp.GetContainerAsync()).ReturnsAsync(_container.Object);
+        _container.Setup(c => c.CreateTransactionalBatch(new PartitionKey(id))).Returns(batch.Object);
+        batch.Setup(b => b.PatchItem(id, It.IsAny<IReadOnlyList<PatchOperation>>(), It.IsAny<TransactionalBatchPatchItemRequestOptions>()))
+            .Callback<string, IReadOnlyList<PatchOperation>, TransactionalBatchPatchItemRequestOptions>((_, operations, options) =>
+                patches.Add((operations, options)))
+            .Returns(batch.Object);
+        batch.Setup(b => b.ExecuteAsync(It.IsAny<CancellationToken>())).ReturnsAsync(response.Object);
+        response.SetupGet(r => r.IsSuccessStatusCode).Returns(true);
+
+        // Act
+        await RepositoryForItemWithETag.UpdateAsync(id, builder => AddReplaceOperations(builder, 25), null, etag);
+
+        // Assert
+        Assert.Equal([10, 10, 5], patches.Select(p => p.Operations.Count));
+        Assert.Equal(etag, patches[0].Options?.IfMatchEtag);
+        Assert.All(patches.Skip(1), p => Assert.Null(p.Options));
+        _container.Verify(c => c.PatchItemAsync<TestItemWithEtag>(It.IsAny<string>(), It.IsAny<PartitionKey>(),
+            It.IsAny<IReadOnlyList<PatchOperation>>(), It.IsAny<PatchItemRequestOptions>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_Patch_WhenTransactionalBatchFails_ThrowsCosmosExceptionWithStatusCode()
+    {
+        // Arrange
+        var id = Guid.NewGuid().ToString();
+        Mock<TransactionalBatch> batch = new();
+        Mock<TransactionalBatchResponse> response = new();
+
+        _containerProviderForTestItemWithETag.Setup(cp => cp.GetContainerAsync()).ReturnsAsync(_container.Object);
+        _container.Setup(c => c.CreateTransactionalBatch(It.IsAny<PartitionKey>())).Returns(batch.Object);
+        batch.Setup(b => b.ExecuteAsync(It.IsAny<CancellationToken>())).ReturnsAsync(response.Object);
+        response.SetupGet(r => r.IsSuccessStatusCode).Returns(false);
+        response.SetupGet(r => r.StatusCode).Returns(HttpStatusCode.PreconditionFailed);
+
+        // Act
+        CosmosException exception = await Assert.ThrowsAsync<CosmosException>(() =>
+            RepositoryForItemWithETag.UpdateAsync(id, builder => AddReplaceOperations(builder, 11)).AsTask());
+
+        // Assert
+        Assert.Equal(HttpStatusCode.PreconditionFailed, exception.StatusCode);
+    }
+
+    [Fact]
+    public async Task UpdateAsync_Patch_WhenOverOperationLimit_ThrowsBeforeCallingCosmos()
+    {
+        // Arrange
+        var id = Guid.NewGuid().ToString();
+
+        // Act
+        ArgumentException exception = await Assert.ThrowsAsync<ArgumentException>(() =>
+            RepositoryForItemWithETag.UpdateAsync(id, builder => AddReplaceOperations(builder, 1001)).AsTask());
+
+        // Assert
+        Assert.Equal("builder", exception.ParamName);
+        _containerProviderForTestItemWithETag.Verify(cp => cp.GetContainerAsync(), Times.Never);
+    }
+
+    private static void AddReplaceOperations(IPatchOperationBuilder<TestItemWithEtag> builder, int count)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            builder.Replace(x => x.Etag, $"value-{i}");
+        }
+    }
 }
 
 class MockExpressionProvider : IRepositoryExpressionProvider
