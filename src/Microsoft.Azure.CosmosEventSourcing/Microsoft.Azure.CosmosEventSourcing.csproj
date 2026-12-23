@@ -41,6 +41,8 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Scrutor" />
+    <!-- Scrutor pulls in a vulnerable System.Text.Json transitively; pin a patched version. -->
+    <PackageReference Include="System.Text.Json" />
   </ItemGroup>
 
   <ItemGroup>
