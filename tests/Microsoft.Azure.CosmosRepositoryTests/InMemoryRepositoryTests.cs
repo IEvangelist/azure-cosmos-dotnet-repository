@@ -854,6 +854,29 @@ public class InMemoryRepositoryTests
     }
 
     [Fact]
+    public async Task UpdateAsync_PropertiesToPatch_WhenOverOperationLimit_ThrowsAndLeavesItemUnchanged()
+    {
+        //Arrange
+        Dog dog = new("labrador", "fred");
+        InMemoryStorage.GetDictionary<Dog>().TryAddAsJson(dog.Id, dog);
+
+        //Act
+        ArgumentException exception = await Assert.ThrowsAsync<ArgumentException>(() =>
+            _dogRepository.UpdateAsync(dog.Id, builder =>
+            {
+                for (var i = 0; i < 1001; i++)
+                {
+                    builder.Replace(d => d.Name, $"kenny-{i}");
+                }
+            }, dog.Breed).AsTask());
+
+        //Assert
+        Assert.Contains("1001", exception.Message);
+        Dog storedDog = await _dogRepository.GetAsync(dog.Id, dog.Breed);
+        Assert.Equal("fred", storedDog.Name);
+    }
+
+    [Fact]
     public async Task UpdateAsync_PropertiesToPatch_WhenEtagMatches_UpdatesValues()
     {
         //Arrange

@@ -72,6 +72,11 @@ public interface IWriteOnlyRepository<TItem> where TItem : IItem
     /// <summary>
     /// Updates the given cosmos item using the provided and supported patch operations.
     /// </summary>
+    /// <remarks>
+    /// Azure Cosmos DB allows at most 10 operations per patch request. When more are supplied, they are applied
+    /// atomically as multiple patches of the same item within a single transactional batch, up to 1000 operations.
+    /// </remarks>
+    /// <exception cref="ArgumentException">Thrown when the builder defines more than 1000 patch operations.</exception>
     /// <param name="id">The string identifier.</param>
     /// <param name="partitionKeyValue">The partition key value if different than the <see cref="IItem.Id"/>.</param>
     /// <param name="builder">The <see cref="IPatchOperationBuilder{TItem}"/> that will define the update operations to perform.</param>

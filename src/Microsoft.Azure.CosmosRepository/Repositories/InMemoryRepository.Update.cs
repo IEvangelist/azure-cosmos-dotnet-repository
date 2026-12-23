@@ -103,6 +103,8 @@ internal partial class InMemoryRepository<TItem>
 
         builder(patchOperationBuilder);
 
+        PatchOperationLimits.ThrowIfExceeded(patchOperationBuilder.PatchOperations.Count, nameof(builder));
+
         foreach (InternalPatchOperation internalPatchOperation in
                  patchOperationBuilder._rawPatchOperations.Where(ipo => ipo.Type is PatchOperationType.Replace))
         {
